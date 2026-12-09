@@ -1,4 +1,5 @@
 import { FirstFew } from '../components/ShowMore'
+import { useNarrow } from '../lib/useMeasure'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Loading, ErrorPanel, SectionHeading, Empty } from '../components/States'
 import { api } from '../lib/api'
@@ -366,14 +367,16 @@ function ProductCard({ regime, positions }: { regime: TomRegime; positions: TomP
 
 /* ---- positions -------------------------------------------------------------- */
 
-function Meter({ value, cap, tone }: { value: number | null; cap?: number; tone: string }) {
+function Meter({ value, cap, tone, fill }: { value: number | null; cap?: number; tone: string; fill?: boolean }) {
   const arrived = useArrived()
+  // One length for every bar in the table, so they line up and compare; on a
+  // phone's card, the width of its column.
+  const width = fill ? 'w-full' : 'w-[132px]'
   // Nothing to measure: the empty track, so the rows still line up.
-  if (value === null) return <div className="h-2 w-[132px] rounded-full bg-sunken" />
+  if (value === null) return <div className={`h-2 ${width} rounded-full bg-sunken`} />
   const scale = Math.max(cap ? cap * 3 : 1, value * 1.05, 0.0001)
   return (
-    // One length for every bar in the table, so they line up and compare.
-    <div className="relative h-2 w-[132px] overflow-hidden rounded-full bg-sunken">
+    <div className={`relative h-2 ${width} overflow-hidden rounded-full bg-sunken`}>
       <div
         className={`absolute inset-y-0 left-0 rounded-full ${tone}`}
         style={{ width: arrived ? `${(Math.min(value, scale) / scale) * 100}%` : '0%', transition: 'width 800ms var(--ease)' }}
@@ -424,9 +427,107 @@ function useHidden(): [Set<string>, (key: string) => void] {
   return [hidden, toggle]
 }
 
+function tierName(p: TomPosition): string {
+  return p.tier === 'core' ? 'Core' : p.tier === 'spec' ? 'Spec' : p.tier === 'hedge' ? 'Hedge' : "Not in Tom's plan"
+}
+
+/* Tom's three measures of one position, as the table and the phone's card
+   both show them: the loss at his stop against his cap, how near the stop
+   is, how near the target. */
+function measures(p: TomPosition) {
+  const size = num(p.loss_at_stop_share)
+  const cap = num(p.size_cap) ?? 0.02
+  const stop = num(p.stop_progress)
+  const target = num(p.target_progress)
+  return {
+    size,
+    cap,
+    stop,
+    target,
+    none:
+      size === null && stop === null && target === null
+        ? p.tier === 'outside'
+          ? "Not one of Tom's trades, so there is no size, stop or target to measure."
+          : 'Tom gives no size, stop or target for this one.'
+        : null,
+    sizeTone: size === null ? 'bg-line-strong' : size > cap * 1.25 ? 'bg-danger' : size > cap ? 'bg-tested' : 'bg-ok',
+    stopTone: stop === null ? 'bg-line-strong' : stop >= 1 ? 'bg-danger' : stop >= 0.75 ? 'bg-tested' : 'bg-watch',
+    sizeText: size === null ? 'cannot be sized' : `${pct(size, 1)} · max ${pct(cap, 1)}`,
+    stopText:
+      p.stop_cost !== null
+        ? `close at ${money(p.stop_cost, { cents: false })}`
+        : stop !== null
+          ? `${pct(stop, 0)} of 30% stop`
+          : 'no Tom stop',
+    targetText: p.target !== null ? `${pct(p.target, 0)} target` : 'no target',
+  }
+}
+
+/* What needs attention on one position, with what he set aside folded under. */
+function Flags({
+  p,
+  active,
+  pushed,
+  toggleHidden,
+}: {
+  p: TomPosition
+  active: TomPosition['flags']
+  pushed: TomPosition['flags']
+  toggleHidden: (key: string) => void
+}) {
+  // The table's hidden set, so a flag set aside moves its row down at once.
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      {active.length === 0 ? (
+        <span className="text-body text-faint">Nothing that needs attention.</span>
+      ) : (
+        <ul className="space-y-1.5">
+          {active.map((f) => (
+            <li key={flagKey(p, f)} className="group flex gap-2 text-body leading-snug">
+              <span className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE[f.level].dot}`} />
+              <span className={`flex-1 ${f.level === 'breach' ? 'text-ink' : 'text-muted'}`}>{f.text}</span>
+              <button
+                onClick={() => toggleHidden(flagKey(p, f))}
+                title="Already known, or wrong: push it down under the rest"
+                className="shrink-0 self-start rounded-sm px-1.5 text-caption text-faint hover:bg-hover hover:text-ink"
+              >
+                Hide
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {pushed.length > 0 && (
+        <div className="mt-2">
+          <button onClick={() => setOpen(!open)} className="text-caption text-faint hover:text-ink">
+            {open ? '▾' : '▸'} {pushed.length} hidden
+          </button>
+          {open && (
+            <ul className="mt-1 space-y-1 opacity-60">
+              {pushed.map((f) => (
+                <li key={flagKey(p, f)} className="flex gap-2 text-note leading-snug">
+                  <span className={`mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE[f.level].dot}`} />
+                  <span className="flex-1 text-muted">{f.text}</span>
+                  <button
+                    onClick={() => toggleHidden(flagKey(p, f))}
+                    className="shrink-0 self-start rounded-sm px-1.5 text-caption text-faint hover:bg-hover hover:text-ink"
+                  >
+                    Show
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
 function PositionsTable({ positions }: { positions: TomPosition[] }) {
   const [hidden, toggleHidden] = useHidden()
-  const [showPushed, setShowPushed] = useState<Set<string>>(new Set())
+  const narrow = useNarrow()
   if (positions.length === 0) return <Empty title="Nothing open." />
   const split = (p: TomPosition) => {
     const shown = p.flags.filter(needsAttention)
@@ -437,6 +538,81 @@ function PositionsTable({ positions }: { positions: TomPosition[] }) {
   }
   // What still needs attention first; a row with everything set aside goes down.
   const rows = [...positions].sort((a, b) => Number(split(b).active.length > 0) - Number(split(a).active.length > 0))
+  // A phone: one card a position. The table's seven columns scrolled off the
+  // side of the screen, and its longest cell stretched every row.
+  if (narrow)
+    return (
+      <ul className="space-y-3">
+        {rows.map((p) => {
+          const { active, pushed } = split(p)
+          const m = measures(p)
+          const pnl = num(p.open_pnl)
+          return (
+            <li key={p.id} className={`${card} px-4 py-3`}>
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[17px] font-semibold leading-6">{p.label}</div>
+                  <div className="truncate text-[13px] leading-5 text-muted">
+                    {p.underlying} · {p.playbook_name}
+                    {p.analog && ' (by analogy)'}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className={`figure text-[17px] font-semibold leading-6 ${pnl === null ? 'text-faint' : pnl >= 0 ? 'text-profit' : 'text-loss'}`}>
+                    {money(p.open_pnl, { sign: true, cents: false })}
+                  </div>
+                  {p.pct_of_credit !== null && num(p.credit)! > 0 && (
+                    <div className="figure text-[12px] leading-5 text-faint">{pct(p.pct_of_credit, 0, true)} of credit</div>
+                  )}
+                </div>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-faint">
+                <span>{tierName(p)}</span>
+                {p.dte !== null && <span>· {p.dte} DTE</span>}
+                {p.rolls > 0 && <span>· rolled {p.rolls}×</span>}
+                {p.fit && (
+                  <span className="ml-auto">
+                    <Chip status={FIT[p.fit].tone}>{FIT[p.fit].label}</Chip>
+                  </span>
+                )}
+              </div>
+              {m.none ? (
+                <p className="mt-2.5 border-t border-line pt-2.5 text-[13px] text-faint">{m.none}</p>
+              ) : (
+                <div className="mt-2.5 grid grid-cols-3 gap-3 border-t border-line pt-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] leading-4 text-faint">Loss at stop</div>
+                    <div className="mt-1">
+                      <Meter value={m.size} cap={m.cap} tone={m.sizeTone} fill />
+                    </div>
+                    <div className="figure mt-1 text-[12px] leading-4 text-muted">{m.sizeText}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] leading-4 text-faint">To Tom's stop</div>
+                    <div className="mt-1">
+                      <Meter value={m.stop} tone={m.stopTone} fill />
+                    </div>
+                    <div className="figure mt-1 text-[12px] leading-4 text-muted">{m.stopText}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] leading-4 text-faint">To target</div>
+                    <div className="mt-1">
+                      <Meter value={m.target === null ? null : Math.max(m.target, 0)} tone="bg-ok" fill />
+                    </div>
+                    <div className="figure mt-1 text-[12px] leading-4 text-muted">{m.targetText}</div>
+                  </div>
+                </div>
+              )}
+              {(active.length > 0 || pushed.length > 0) && (
+                <div className="mt-2.5 border-t border-line pt-2.5 [&_.text-body]:text-[14px]">
+                  <Flags p={p} active={active} pushed={pushed} toggleHidden={toggleHidden} />
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    )
   return (
     <div className={`${card} overflow-x-auto`}>
       <table className="w-full text-copy">
@@ -525,58 +701,7 @@ function PositionsTable({ positions }: { positions: TomPosition[] }) {
                   {p.regime && <div className="mt-1.5 whitespace-nowrap text-caption text-faint">{p.product} {p.regime.toLowerCase()}</div>}
                 </td>
                 <td className="py-4 pr-5">
-                  {active.length === 0 ? (
-                    <span className="text-body text-faint">Nothing that needs attention.</span>
-                  ) : (
-                    <ul className="space-y-1.5">
-                      {active.map((f) => (
-                        <li key={flagKey(p, f)} className="group flex gap-2 text-body leading-snug">
-                          <span className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE[f.level].dot}`} />
-                          <span className={`flex-1 ${f.level === 'breach' ? 'text-ink' : 'text-muted'}`}>{f.text}</span>
-                          <button
-                            onClick={() => toggleHidden(flagKey(p, f))}
-                            title="Already known, or wrong: push it down under the rest"
-                            className="shrink-0 self-start rounded-sm px-1.5 text-caption text-faint hover:bg-hover hover:text-ink"
-                          >
-                            Hide
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {pushed.length > 0 && (
-                    <div className="mt-2">
-                      <button
-                        onClick={() =>
-                          setShowPushed((was) => {
-                            const next = new Set(was)
-                            if (next.has(p.id)) next.delete(p.id)
-                            else next.add(p.id)
-                            return next
-                          })
-                        }
-                        className="text-caption text-faint hover:text-ink"
-                      >
-                        {showPushed.has(p.id) ? '▾' : '▸'} {pushed.length} hidden
-                      </button>
-                      {showPushed.has(p.id) && (
-                        <ul className="mt-1 space-y-1 opacity-60">
-                          {pushed.map((f) => (
-                            <li key={flagKey(p, f)} className="flex gap-2 text-note leading-snug">
-                              <span className={`mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE[f.level].dot}`} />
-                              <span className="flex-1 text-muted">{f.text}</span>
-                              <button
-                                onClick={() => toggleHidden(flagKey(p, f))}
-                                className="shrink-0 self-start rounded-sm px-1.5 text-caption text-faint hover:bg-hover hover:text-ink"
-                              >
-                                Show
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
+                  <Flags p={p} active={active} pushed={pushed} toggleHidden={toggleHidden} />
                 </td>
               </tr>
             )
