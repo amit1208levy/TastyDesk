@@ -1,6 +1,8 @@
 import type { DeviceSyncReport } from '../phone/boot'
 import type {
   AppEvent,
+  WeekReview,
+  WeekRow,
   ScenarioCurve,
   ScenarioResult,
   MatchReport,
@@ -231,6 +233,19 @@ export const api = {
     return res.json() as Promise<{ separated: number }>
   },
 
+  moveLeg: async (symbol: string, from_id: string, to_id: string | null): Promise<{ now_in: string }> => {
+    const res = await fetch('/api/grouping/move-leg', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, from_id, to_id }),
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      throw new ApiError(body?.detail ?? `Move failed (${res.status})`, res.status)
+    }
+    return res.json()
+  },
+
   linkStrategies: async (strategy_ids: string[]): Promise<{ linked: number }> => {
     const res = await fetch('/api/grouping/link', {
       method: 'POST',
@@ -255,6 +270,8 @@ export const api = {
         strategies.map((s) => `&strategy=${encodeURIComponent(s)}`).join(''),
     ),
   accountCurve: (p?: Period) => get<AccountCurve | null>(`/account/curve${query(p)}`),
+  week: (end?: string | null) => get<WeekReview>(`/week${end ? `?end=${end}` : ''}`),
+  weeks: (count = 12) => get<WeekRow[]>(`/weeks?count=${count}`),
   accountBridge: (p?: Period) => get<AccountBridge | null>(`/account/bridge${query(p)}`),
   givenBack: (p?: Period) => get<GivenBack>(`/performance/given-back${query(p)}`),
   performance: (p?: Period) => get<PerformanceStats>(`/performance${query(p)}`),

@@ -143,6 +143,16 @@ CREATE TABLE IF NOT EXISTS manual_overrides (
     created_at  TEXT NOT NULL
 );
 
+-- A leg the user pulled out of one open trade and put in another (or on its
+-- own). The key is the trade it was first built in and the contract.
+CREATE TABLE IF NOT EXISTS leg_moves (
+    leg_key    TEXT PRIMARY KEY,
+    origin_id  TEXT NOT NULL,
+    symbol     TEXT NOT NULL,
+    to_id      TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS underlying_metrics (
     symbol            TEXT PRIMARY KEY,
     as_of             TEXT NOT NULL,
@@ -369,6 +379,19 @@ CREATE TABLE IF NOT EXISTS sync_records (
 );
 """
 
+_MIGRATION_17 = """
+-- leg_moves was written into the first migration, which a database that
+-- already exists never runs again, so sync failed with "no such table:
+-- leg_moves" (20 Nov 2026). Made here for those databases.
+CREATE TABLE IF NOT EXISTS leg_moves (
+    leg_key    TEXT PRIMARY KEY,
+    origin_id  TEXT NOT NULL,
+    symbol     TEXT NOT NULL,
+    to_id      TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
 _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_1),
     (2, _MIGRATION_2),
@@ -386,6 +409,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (14, _MIGRATION_14),
     (15, _MIGRATION_15),
     (16, _MIGRATION_16),
+    (17, _MIGRATION_17),
 )
 
 SCHEMA_VERSION = _MIGRATIONS[-1][0]
@@ -1466,6 +1490,29 @@ class Database:
         await self.connection.execute("DELETE FROM manual_overrides WHERE strategy_id = ?", (strategy_id,))
         await self.connection.commit()
 
+    # -- leg moves ---------------------------------------------------------- #
+
+    async def set_leg_move(self, origin_id: str, symbol: str, to_id: str) -> None:
+        await self.connection.execute(
+            "INSERT INTO leg_moves (leg_key, origin_id, symbol, to_id, created_at) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (leg_key) DO UPDATE SET to_id = excluded.to_id, created_at = excluded.created_at",
+            (f"{origin_id}|{symbol}", origin_id, symbol, to_id, datetime.now().astimezone().isoformat()),
+        )
+        await self.connection.commit()
+
+    async def get_leg_moves(self) -> list[dict[str, str]]:
+        out: list[dict[str, str]] = []
+        async with self.connection.execute(
+            "SELECT origin_id, symbol, to_id FROM leg_moves ORDER BY created_at, leg_key"
+        ) as cur:
+            async for row in cur:
+                out.append({"origin_id": row[0], "symbol": row[1], "to_id": row[2]})
+        return out
+
+    async def clear_leg_move(self, origin_id: str, symbol: str) -> None:
+        await self.connection.execute("DELETE FROM leg_moves WHERE leg_key = ?", (f"{origin_id}|{symbol}",))
+        await self.connection.commit()
+
     # -- underlying metrics ------------------------------------------------ #
 
     _METRIC_COLUMNS = (
@@ -1596,6 +1643,17 @@ class Database:
             [(sid, day.isoformat(), _money_out(capital)) for sid, day, capital in rows],
         )
         await self.connection.commit()
+
+    async def bp_rows_between(self, start: date, end: date) -> dict[date, dict[str, Decimal]]:
+        """Each recorded day's capital by trade, for the days from ``start`` to ``end``."""
+        out: dict[date, dict[str, Decimal]] = {}
+        async with self.connection.execute(
+            "SELECT strategy_id, day, capital FROM bp_days WHERE day >= ? AND day <= ?",
+            (start.isoformat(), end.isoformat()),
+        ) as cur:
+            async for sid, day, capital in cur:
+                out.setdefault(date.fromisoformat(day), {})[sid] = Decimal(capital)
+        return out
 
     async def bp_averages(self) -> dict[str, Decimal]:
         """Each trade's average daily capital over the days it was recorded."""

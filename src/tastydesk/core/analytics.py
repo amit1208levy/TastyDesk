@@ -34,8 +34,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
-from tastydesk.core.models import CREDIT_STRATEGIES, ZERO, Strategy, StrategyType
+from tastydesk.core.models import CREDIT_STRATEGIES, ZERO, Strategy
 from tastydesk.core.occ import product_root
 
 __all__ = [
@@ -348,12 +349,21 @@ def performance(strategies: Sequence[Strategy]) -> PerformanceStats:
     )
 
 
-def by_strategy_type(strategies: Sequence[Strategy]) -> dict[StrategyType, PerformanceStats]:
-    """Performance split by structure, ordered by strategy type name."""
-    groups: dict[StrategyType, list[Strategy]] = {}
+def by_strategy_type(
+    strategies: Sequence[Strategy], structure_of: Callable[[Strategy], str] | None = None
+) -> dict[Any, PerformanceStats]:
+    """Performance split by structure, ordered by structure name.
+
+    ``structure_of`` names a trade's structure (the service reads it from the
+    strategy's name); without it the legs decide, as they always did here.
+    """
+    groups: dict[Any, list[Strategy]] = {}
     for s in closed_strategies(strategies):
-        groups.setdefault(s.strategy_type, []).append(s)
-    return {k: performance(v) for k, v in sorted(groups.items(), key=lambda kv: kv[0].value)}
+        groups.setdefault(structure_of(s) if structure_of else s.strategy_type, []).append(s)
+    return {
+        k: performance(v)
+        for k, v in sorted(groups.items(), key=lambda kv: getattr(kv[0], "value", kv[0]))
+    }
 
 
 def by_underlying(strategies: Sequence[Strategy]) -> dict[str, PerformanceStats]:
@@ -498,10 +508,12 @@ def loss_shape(strategies: Sequence[Strategy], group: str = "all") -> LossShape:
     )
 
 
-def loss_shape_by_strategy(strategies: Sequence[Strategy]) -> dict[str, LossShape]:
+def loss_shape_by_strategy(
+    strategies: Sequence[Strategy], structure_of: Callable[[Strategy], str] | None = None
+) -> dict[str, LossShape]:
     groups: dict[str, list[Strategy]] = {}
     for s in closed_strategies(strategies):
-        groups.setdefault(s.strategy_type.value, []).append(s)
+        groups.setdefault(structure_of(s) if structure_of else s.strategy_type.value, []).append(s)
     return {
         name: loss_shape(members, name)
         for name, members in sorted(groups.items(), key=lambda kv: -len(kv[1]))
@@ -1203,6 +1215,14 @@ class Bridge:
     rest: Decimal
     # Trades whose result could not be split at the start of the period.
     unsplit: int
+    # The same change read the simple way (22 Nov 2026): banked on trades
+    # closed in the period, what every open trade did inside it, and the rest.
+    # closed + open_now + other == account.
+    closed: Decimal
+    closed_trades: int
+    open_now: Decimal
+    open_now_trades: int
+    other: Decimal
 
 
 def bridge(
@@ -1224,6 +1244,8 @@ def bridge(
 
     open_change = sum((inside(t) for t in others if t.is_open), ZERO)
     left_out = sum((inside(t) for t in others if not t.is_open), ZERO)
+    closed = sum((inside(t) for t in counted if not t.is_open), ZERO)
+    open_now = sum((inside(t) for t in trades if t.is_open), ZERO)
     return Bridge(
         start=start,
         end=end,
@@ -1240,6 +1262,11 @@ def bridge(
         rest=account - (reported - earlier) - open_change - left_out - cash,
         # With no price at all a trade is in no line; the rest carries it.
         unsplit=unpriced + sum(1 for t in trades if t.before is None),
+        closed=closed,
+        closed_trades=sum(1 for t in counted if not t.is_open),
+        open_now=open_now,
+        open_now_trades=sum(1 for t in trades if t.is_open),
+        other=account - closed - open_now,
     )
 
 

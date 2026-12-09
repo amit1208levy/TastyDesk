@@ -467,6 +467,20 @@ async def link(payload: dict) -> dict:
     return {"linked": linked}
 
 
+@app.post("/api/grouping/move-leg")
+async def move_leg(payload: dict) -> dict:
+    """Put one open leg in another trade, or on its own (``to_id`` left out)."""
+    symbol = str(payload.get("symbol") or "")
+    if not symbol:
+        raise HTTPException(status_code=400, detail="symbol is required")
+    to_id = payload.get("to_id")
+    try:
+        now_in = await svc().move_leg(symbol, payload.get("from_id"), str(to_id) if to_id else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"moved": symbol, "now_in": now_in}
+
+
 @app.post("/api/grouping/roll-decision")
 async def roll_decision(payload: dict) -> dict:
     """Remember what the user said about a proposed roll, so it is not re-asked."""
@@ -523,6 +537,22 @@ async def performance(start: str | None = Query(None, alias="from"),
     return encode(svc().performance(*_period(start, end)))
 
 
+@app.get("/api/week")
+async def week(end: str | None = Query(None)) -> dict:
+    """One trading week in depth; without ``end``, the week now ending."""
+    try:
+        day = date.fromisoformat(end) if end else None
+        return encode(await svc().weekly_review(day))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/weeks")
+async def weeks(count: int = Query(12, ge=1, le=52)) -> list[dict]:
+    """The last weeks, newest first, each with whether it moved the book toward the plan."""
+    return encode(await svc().weeks(count))
+
+
 @app.get("/api/account/curve")
 async def account_curve(start: str | None = Query(None, alias="from"),
                         end: str | None = Query(None, alias="to")) -> dict | None:
@@ -558,7 +588,7 @@ async def performance_pace(start: str | None = Query(None, alias="from"),
 @app.get("/api/performance/by-strategy")
 async def performance_by_strategy(start: str | None = Query(None, alias="from"),
                                   end: str | None = Query(None, alias="to")) -> dict:
-    return encode(svc().performance_by_strategy(*_period(start, end)))
+    return encode(await svc().performance_by_strategy(*_period(start, end)))
 
 
 @app.get("/api/fields")
@@ -636,7 +666,7 @@ async def performance_by_bucket(dimension: str = Query(...),
 @app.get("/api/performance/loss-shape")
 async def loss_shape(start: str | None = Query(None, alias="from"),
                      end: str | None = Query(None, alias="to")) -> dict:
-    return encode(svc().loss_shape(*_period(start, end)))
+    return encode(await svc().loss_shape(*_period(start, end)))
 
 
 @app.get("/api/performance/rules")
