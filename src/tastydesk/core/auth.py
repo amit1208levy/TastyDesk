@@ -18,6 +18,7 @@ trading entry points of the SDK are not reachable through our session object.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 import keyring
@@ -74,11 +75,32 @@ class Credentials:
     __str__ = __repr__
 
 
+# Where there is no Keychain at all (a cloud session, where Claude reads the
+# account through the MCP server), the two secrets can come from the
+# environment instead: set by the user in that environment's own settings,
+# never in code, git or a chat. The Keychain always comes first.
+_ENV = {
+    SERVICE_CLIENT_SECRET: "TASTYDESK_CLIENT_SECRET",
+    SERVICE_REFRESH_TOKEN: "TASTYDESK_REFRESH_TOKEN",
+}
+
+
 def _get(service: str) -> str | None:
     try:
-        return keyring.get_password(service, KEYCHAIN_ACCOUNT)
+        value = keyring.get_password(service, KEYCHAIN_ACCOUNT)
     except KeyringError as exc:
-        raise CredentialError(f"Could not read the macOS Keychain: {exc}") from exc
+        value = None
+        failure: KeyringError | None = exc
+    else:
+        failure = None
+    if value:
+        return value
+    from_env = os.environ.get(_ENV.get(service, ""), "").strip()
+    if from_env:
+        return from_env
+    if failure is not None:
+        raise CredentialError(f"Could not read the macOS Keychain: {failure}") from failure
+    return None
 
 
 def credentials_present() -> bool:
