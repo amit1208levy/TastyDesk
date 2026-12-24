@@ -18,8 +18,10 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-26
-    timeout-minutes: 30
+    # Intel: GitHub's Apple silicon machines were out of capacity for hours in
+    # December 2026, and a simulator test does not need one.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: command -v xcodegen || brew install xcodegen
