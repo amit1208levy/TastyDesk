@@ -1,0 +1,66 @@
+# NoShorts (noshorts/): tested on every pull request that touches it, uploaded
+# to TestFlight only when started by hand.
+name: NoShorts app
+
+on:
+  pull_request:
+    paths:
+      - "noshorts/**"
+      - ".github/workflows/noshorts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noshorts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Intel: GitHub's Apple silicon machines were out of capacity for hours in
+    # December 2026, and a simulator test does not need one.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: command -v xcodegen || brew install xcodegen
+      - name: Test on an iPhone simulator
+        working-directory: noshorts
+        run: |
+          xcodegen generate
+          id=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcodebuild test -project NoShorts.xcodeproj -scheme NoShorts \
+            -destination "id=$id" -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/dd/Build/Products/Debug-iphonesimulator/NoShorts.app
+          xcrun simctl launch "$id" com.tastydesk.noshorts
+          sleep 20
+          xcrun simctl io "$id" screenshot build/screen.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: noshorts-screen
+          path: noshorts/build/screen.png
+          retention-days: 7
+
+  testflight:
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: command -v xcodegen || brew install xcodegen
+      - name: Build and upload
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          # The key exists only for this run, readable only by this user.
+          umask 077
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          ./noshorts/testflight.sh
